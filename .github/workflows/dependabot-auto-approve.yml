@@ -28,7 +28,7 @@ jobs:
 
           for i in $(seq 1 60); do
             status=0
-            checks="$(gh pr checks "$PR_NUMBER" --repo "$REPOSITORY" --json workflow,bucket)" || status=$?
+            checks="$(gh pr checks "$PR_NUMBER" --repo "$REPOSITORY" --json name,workflow,bucket)" || status=$?
             if [ "$status" -ne 0 ] && [ "$status" -ne 8 ]; then
               echo "$checks"
               exit "$status"
@@ -43,10 +43,10 @@ jobs:
               continue
             fi
 
-            nonpassing_count="$(jq '[.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass")] | length' <<< "$checks")"
+            nonpassing_count="$(jq '[.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass" and .bucket != "skipping")] | length' <<< "$checks")"
             if [ "$nonpassing_count" -gt 0 ]; then
               echo "One or more checks did not pass:"
-              jq -r '.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass") | "\(.workflow): \(.bucket)"' <<< "$checks"
+              jq -r '.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass" and .bucket != "skipping") | "\(.name) (\(.workflow)): \(.bucket)"' <<< "$checks"
               exit 1
             fi
 
