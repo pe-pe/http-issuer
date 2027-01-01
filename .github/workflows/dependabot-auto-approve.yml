@@ -1,12 +1,17 @@
 name: Dependabot Auto-Approve PR
 
 on:
-  pull_request_target:
-    types: [opened, synchronize]
+  pull_request:
+    types: [opened, reopened, synchronize]
 
 permissions:
   pull-requests: write
-  contents: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: dependabot-auto-approve-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   auto-approve:
@@ -14,30 +19,46 @@ jobs:
     if: github.actor == 'dependabot[bot]'
     env:
       GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      REPOSITORY: ${{ github.repository }}
     steps:
-      - name: Checkout (actions/checkout)
-        uses: actions/checkout@v7
-
       - name: Check if all checks passed
         run: |
-          # Wait 30 minutes for checks completion before checking their final status
+          checks_passed=false
+
           for i in $(seq 1 60); do
-            gh pr checks "${{ github.event.pull_request.number }}" --json name,state --jq '.[] | select(.name != "auto-approve") | join(" => ")' > checks_status.txt
-            if [ ! -s checks_status.txt ] || grep -q "IN_PROGRESS\|QUEUED" checks_status.txt; then
-              echo "Some checks are still in progress. Waiting... (loop $i)"
-              sleep 30
-            else
-              break
+            status=0
+            checks="$(gh pr checks "$PR_NUMBER" --repo "$REPOSITORY" --json workflow,bucket)" || status=$?
+            if [ "$status" -ne 0 ] && [ "$status" -ne 8 ]; then
+              echo "$checks"
+              exit "$status"
             fi
+
+            check_count="$(jq '[.[] | select(.workflow != "Dependabot Auto-Approve PR")] | length' <<< "$checks")"
+            pending_count="$(jq '[.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket == "pending")] | length' <<< "$checks")"
+
+            if [ "$check_count" -eq 0 ] || [ "$pending_count" -gt 0 ]; then
+              echo "Checks are not all available or complete yet. Waiting... (loop $i)"
+              sleep 30
+              continue
+            fi
+
+            nonpassing_count="$(jq '[.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass")] | length' <<< "$checks")"
+            if [ "$nonpassing_count" -gt 0 ]; then
+              echo "One or more checks did not pass:"
+              jq -r '.[] | select(.workflow != "Dependabot Auto-Approve PR") | select(.bucket != "pass") | "\(.workflow): \(.bucket)"' <<< "$checks"
+              exit 1
+            fi
+
+            checks_passed=true
+            break
           done
-          echo "Final checks status:"
-          cat checks_status.txt
-          if grep -q "FAILURE\|IN_PROGRESS\|QUEUED" checks_status.txt; then
-            echo "Some checks have not passed or were not completed (timeout)."
+
+          if [ "$checks_passed" != true ]; then
+            echo "Timed out waiting for all checks to pass."
             exit 1
           fi
 
       - name: Approve Dependabot PR
-        if: success()
         run: |
-          gh pr review "${{ github.event.pull_request.number }}" --approve
+          gh pr review "$PR_NUMBER" --repo "$REPOSITORY" --approve
