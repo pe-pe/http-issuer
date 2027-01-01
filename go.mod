@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/cert-manager/cert-manager v1.22.0
-	github.com/cert-manager/issuer-lib v0.13.0
+	github.com/cert-manager/issuer-lib v0.14.0
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
 	k8s.io/api v0.38.0
