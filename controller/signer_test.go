@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,11 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/cert-manager/issuer-lib/api/v1alpha1"
 	"github.com/cert-manager/issuer-lib/controllers/signer"
@@ -189,12 +191,7 @@ func TestSigner_Check(t *testing.T) {
 			spec, _ := getHttpIssuerSpec(tt.issuer)
 			spec.URL = server.URL
 
-			// Create fake client with secret
-			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
-			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tt.secret).Build()
-
-			signer := Signer{KubeClient: client}
+			signer := Signer{KubeClient: newSecretClient(tt.secret)}
 			err := signer.Check(context.Background(), tt.issuer)
 
 			if tt.expectError {
@@ -334,12 +331,7 @@ func TestSigner_Sign(t *testing.T) {
 			spec, _ := getHttpIssuerSpec(tt.issuer)
 			spec.URL = server.URL
 
-			// Create fake client with secret
-			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
-			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tt.secret).Build()
-
-			signer := Signer{KubeClient: client}
+			signer := Signer{KubeClient: newSecretClient(tt.secret)}
 			bundle, err := signer.Sign(context.Background(), tt.cr, tt.issuer)
 
 			if tt.expectError {
@@ -525,18 +517,7 @@ func TestSigner_getHttpCredentials(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create fake client
-			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
-
-			var objects []client.Object
-			if tt.secret != nil {
-				objects = append(objects, tt.secret)
-			}
-
-			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
-
-			signer := Signer{KubeClient: client}
+			signer := Signer{KubeClient: newSecretClient(tt.secret)}
 			creds, err := signer.getHttpCredentials(context.Background(), tt.issuer)
 
 			if tt.expectError {
@@ -579,11 +560,7 @@ func TestSigner_getHttpCredentials_ClusterIssuer(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
-
-	signer := Signer{KubeClient: client}
+	signer := Signer{KubeClient: newSecretClient(secret)}
 	creds, err := signer.getHttpCredentials(context.Background(), clusterIssuer)
 
 	assert.NoError(t, err)
@@ -597,6 +574,34 @@ func TestSigner_getHttpCredentials_ClusterIssuer(t *testing.T) {
 }
 
 // Mock types for testing
+
+type secretClient struct {
+	client.Client
+	secrets map[types.NamespacedName]*corev1.Secret
+}
+
+func newSecretClient(secrets ...*corev1.Secret) *secretClient {
+	client := &secretClient{secrets: make(map[types.NamespacedName]*corev1.Secret)}
+	for _, secret := range secrets {
+		if secret != nil {
+			client.secrets[types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}] = secret
+		}
+	}
+	return client
+}
+
+func (c *secretClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	secret, ok := c.secrets[key]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name)
+	}
+	target, ok := obj.(*corev1.Secret)
+	if !ok {
+		return fmt.Errorf("secret client cannot populate %T", obj)
+	}
+	secret.DeepCopyInto(target)
+	return nil
+}
 
 type mockIssuer struct {
 	metav1.TypeMeta
